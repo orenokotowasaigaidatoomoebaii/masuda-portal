@@ -1,0 +1,124 @@
+<!doctype html><html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ますだくうじ データ引っ越し</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;background:#0b0b0f;color:#f5ecd7;padding:24px 16px 48px}
+main{max-width:640px;margin:0 auto}h1{font-size:24px;color:#f2c94c;text-align:center}
+.card{background:#17171f;border:1px solid #34301f;border-radius:16px;padding:18px;margin:16px 0}
+button{display:block;width:100%;padding:16px;font-size:18px;font-weight:700;border:0;border-radius:12px;background:#f2c94c;color:#171207;margin:12px 0}
+button:active{transform:scale(.99)}input[type=file]{width:100%;padding:12px;background:#0b0b0f;border:1px solid #574a17;border-radius:12px;color:#f5ecd7}
+textarea{width:100%;height:90px;background:#0b0b0f;border:1px solid #574a17;border-radius:12px;color:#f5ecd7;padding:10px}
+#host{text-align:center;color:#cfc4a5;word-break:break-all}#msg{white-space:pre-wrap;line-height:1.6}
+.small{color:#b8ae94;font-size:13px;line-height:1.6}ul{color:#b8ae94;font-size:13px;word-break:break-all}
+</style></head><body><main>
+<h1>ますだくうじ データ引っ越し</h1>
+<p id="host"></p>
+<div class="card">
+<h2>① 書き出す（旧URLで開いたとき）</h2>
+<p class="small">このブラウザに保存されてるゲームの記録・設定を、ファイルに保存します。</p>
+<button id="exp">データを書き出す</button>
+<p class="small">ダウンロードが始まらなかったら、下の欄を全部コピーしてメモに貼ってください。</p>
+<textarea id="out" readonly placeholder="書き出すとここにも出ます"></textarea>
+</div>
+<div class="card">
+<h2>② 読み込む（新URLで開いたとき）</h2>
+<p class="small">書き出したファイルを選ぶか、下の欄に貼り付けて読み込んでください。</p>
+<input type="file" id="file" accept=".json,application/json,text/plain">
+<textarea id="inp" placeholder="ここに貼り付けてもOK"></textarea>
+<button id="imp">データを読み込む</button>
+</div>
+<div class="card"><p id="msg"></p><ul id="keys"></ul></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+$('host').textContent='いま開いてる場所: '+location.hostname;
+function show(t,keys){$('msg').textContent=t;$('keys').innerHTML=(keys||[]).map(k=>'<li>'+k.replace(/[<>&]/g,'')+'</li>').join('');}
+async function dumpIDB(){
+  const out={};
+  try{
+    if(!indexedDB.databases) return out;
+    const dbs=await indexedDB.databases();
+    for(const info of dbs){
+      if(!info.name) continue;
+      out[info.name]={version:info.version||1,stores:{}};
+      await new Promise(res=>{
+        const req=indexedDB.open(info.name);
+        req.onerror=()=>res();
+        req.onsuccess=()=>{
+          const db=req.result;const names=[...db.objectStoreNames];
+          if(!names.length){db.close();return res();}
+          let left=names.length;
+          const tx=db.transaction(names,'readonly');
+          names.forEach(n=>{
+            const rows=[];const cur=tx.objectStore(n).openCursor();
+            cur.onerror=()=>{if(--left===0){db.close();res();}};
+            cur.onsuccess=e=>{
+              const c=e.target.result;
+              if(c){try{rows.push({k:c.key,v:c.value});}catch(_){} c.continue();}
+              else{out[info.name].stores[n]=rows;if(--left===0){db.close();res();}}
+            };
+          });
+        };
+      });
+    }
+  }catch(_){}
+  return out;
+}
+async function restoreIDB(data){
+  let n=0;
+  for(const [name,info] of Object.entries(data||{})){
+    const storeNames=Object.keys(info.stores||{});
+    if(!storeNames.length) continue;
+    await new Promise(res=>{
+      const req=indexedDB.open(name,info.version||1);
+      req.onupgradeneeded=()=>{
+        const db=req.result;
+        storeNames.forEach(s=>{if(!db.objectStoreNames.contains(s))db.createObjectStore(s);});
+      };
+      req.onerror=()=>res();
+      req.onsuccess=()=>{
+        const db=req.result;
+        const usable=storeNames.filter(s=>db.objectStoreNames.contains(s));
+        if(!usable.length){db.close();return res();}
+        const tx=db.transaction(usable,'readwrite');
+        usable.forEach(s=>{
+          const os=tx.objectStore(s);
+          (info.stores[s]||[]).forEach(r=>{try{os.put(r.v,r.k);n++;}catch(_){}});
+        });
+        tx.oncomplete=()=>{db.close();res();};
+        tx.onerror=()=>{db.close();res();};
+      };
+    });
+  }
+  return n;
+}
+$('exp').onclick=async()=>{
+  const ls={};
+  for(let i=0;i<localStorage.length;i++){const k=localStorage.key(i);ls[k]=localStorage.getItem(k);}
+  const idb=await dumpIDB();
+  const payload={app:'masuda-data-move',from:location.hostname,at:new Date().toISOString(),localStorage:ls,indexedDB:idb};
+  const text=JSON.stringify(payload);
+  $('out').value=text;
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([text],{type:'application/json'}));
+  a.download='masuda-data-'+location.hostname+'.json';
+  document.body.appendChild(a);a.click();a.remove();
+  const keys=Object.keys(ls);
+  show('書き出し完了！\n保存データ '+keys.length+' 件をファイルにしました。\nダウンロードフォルダに masuda-data-...json があるか確認して、むぎに「書き出せた」と送ってください。',keys);
+};
+async function doImport(text){
+  let p;
+  try{p=JSON.parse(text);}catch(e){show('読み込めなかった。ファイルが違うか、貼り付けが途中で切れてるかも。');return;}
+  const ls=p.localStorage||{};
+  const keys=Object.keys(ls);
+  keys.forEach(k=>{try{localStorage.setItem(k,ls[k]);}catch(_){}});
+  const n=await restoreIDB(p.indexedDB);
+  show('読み込み完了！\n保存データ '+keys.length+' 件'+(n?' と追加データ '+n+' 件':'')+' を引っ越しました。\nポータルからゲームを開いて、記録や設定が戻ってるか確認してください。',keys);
+}
+$('imp').onclick=async()=>{
+  const f=$('file').files[0];
+  if(f){doImport(await f.text());}
+  else if($('inp').value.trim()){doImport($('inp').value.trim());}
+  else{show('先にファイルを選ぶか、下の欄に貼り付けてください。');}
+};
+</script></body></html>
